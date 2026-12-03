@@ -1,96 +1,74 @@
-"""
-Client dell'elettore — §2.5.2 (generazione locale della coppia di
-chiavi) e §2.6 (espressione del voto).
-
-Il client è honest-by-assumption (§2.3, F.6), purtroppo non possiamo gestire la situazione
-in cui l'utente vende il proprio voto quidni compromesso (§3.7).
-
-Non fa nulla di rete: le funzioni prendono in input ciò che
-normalmente arriverebbe da IdP/BS (head_ref, token) e restituiscono un
-oggetto pronto per essere "inviato" — la spedizione stessa è simulata
-nei demo/test con una chiamata diretta a `BallotServer.submit_ballot`.
-"""
+"""Il client dell'elettore: chiave usa e getta, token alla cieca, scheda, controllo."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
+from cryptography.hazmat.primitives import serialization
 
-from src.common.ballot_encoding import VOTE_NO, VOTE_YES, pack_ballot_plaintext
-from src.common.hashing import sha256
 from src.common.keys import generate_rsa_keypair
 from src.common.signing import sign
-from src.idp.identity_provider import IssuedToken
+from src.crypto import blind_rsa, proofs, threshold
+from src.crypto.group import random_exponent
+from src.election.ballot import Scheda, contesto_prova, messaggio_token
+from src.election.manifest import Manifest
 
-_OAEP_PADDING = padding.OAEP(
-    mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None
-)
+OPZIONI = {"NO": 0, "SI": 1}
 
 
 @dataclass(frozen=True)
-class Ballot:
-    """M_vote (§2.6, passo 6): tutto ciò che il Ballot Server riceve per una scheda."""
-
-    token_id: bytes
-    token_signature: bytes  # σ_token
-    voter_public_key: RSAPublicKey
-    ciphertext: bytes  # C
-    head_ref: bytes
-    voter_signature: bytes  # σ_voter
+class Preparata:
+    """Scheda pronta ma non inviata: l'elettore sceglie se controllarla o depositarla."""
+    scheda: Scheda
+    voto: int
+    r: int
 
 
-def generate_voter_keypair() -> RSAPrivateKey:
-    """(pk_voter, sk_voter) ← Gen(1^n): coppia ad hoc per questa sola
-    elezione (§2.5.2), mai persistita né riusata (forward unlinkability
-    fra elezioni)."""
-    return generate_rsa_keypair()
+def controlla_apertura(scheda: Scheda, voto: int, r: int, manifest: Manifest) -> bool:
+    """Sfida di Benaloh, da eseguire su un altro dispositivo: il cifrato contiene davvero «voto»?"""
+    return threshold.cifra(manifest.chiave_elezione, voto, r) == (scheda.c1, scheda.c2)
 
 
-def encode_vote(prefer_yes: bool) -> bytes:
-    """v ∈ {YES, NO} nella codifica canonica a lunghezza fissa (§2.2.1)."""
-    return VOTE_YES if prefer_yes else VOTE_NO
+class Elettore:
+    def __init__(self, manifest: Manifest):
+        """Il manifest va verificato (verifica_manifest) prima di usarlo."""
+        self.manifest = manifest
+        self._chiave = generate_rsa_keypair()
+        self.chiave_pubblica = self._chiave.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        self._inverso = None
+        self.richiesta = None
+        self.token = None
+        self._aperte: set[tuple[int, int]] = set()
 
+    def prepara_richiesta(self) -> bytes:
+        if self.richiesta is None:  # se la risposta si perde, si rimanda la stessa
+            messaggio = messaggio_token(self.manifest.election_id, self.chiave_pubblica)
+            self.richiesta, self._inverso = blind_rsa.blind(self.manifest.certificato_idp_token.public_key(), messaggio)
+        return self.richiesta
 
-def encrypt_ballot(bs_encryption_public_key: RSAPublicKey, election_id: str, head_ref: bytes, vote: bytes) -> bytes:
-    """C = Enc^OAEP_pkBS(election_id ∥ head_ref ∥ vote_plain; r_enc)
-    (§2.6, passo 4). La randomness r_enc è generata internamente da
-    `cryptography` ad ogni chiamata e non è mai esposta qui: comodo per
-    la segretezza, ma rende impossibile riprodurre con questa API la
-    vendita del voto via ritenzione di r_enc descritta in T.3 — un
-    limite del prototipo, non una mitigazione aggiuntiva intenzionale."""
-    plaintext = pack_ballot_plaintext(election_id, head_ref, vote)
-    return bs_encryption_public_key.encrypt(plaintext, _OAEP_PADDING)
+    def ricevi_token(self, firma_cieca: bytes) -> None:
+        messaggio = messaggio_token(self.manifest.election_id, self.chiave_pubblica)
+        self.token = blind_rsa.finalize(self.manifest.certificato_idp_token.public_key(), messaggio,
+                                        firma_cieca, self._inverso)
 
+    def prepara_scheda(self, scelta: str) -> Preparata:
+        if self.token is None:
+            raise RuntimeError("manca il token")
+        voto, r = OPZIONI[scelta], random_exponent()
+        h = self.manifest.chiave_elezione
+        c1, c2 = threshold.cifra(h, voto, r)
+        prova = proofs.prove_bit(h, c1, c2, voto, r,
+                                 contesto_prova(self.manifest.election_id, self.chiave_pubblica))
+        scheda = Scheda(self.manifest.election_id, self.chiave_pubblica, self.token, c1, c2, prova)
+        scheda = replace(scheda, firma=sign(self._chiave, scheda.impronta_da_firmare()))
+        return Preparata(scheda, voto, r)
 
-def sign_ballot(voter_private_key: RSAPrivateKey, ciphertext: bytes, token_id: bytes, head_ref: bytes) -> bytes:
-    """σ_voter = Sign_skvoter(H(C ∥ token_id ∥ head_ref)) (§2.2.2, §2.6 passo 5)."""
-    digest = sha256(ciphertext, token_id, head_ref)
-    return sign(voter_private_key, digest)
+    def apri_per_controllo(self, preparata: Preparata) -> tuple[Scheda, int, int]:
+        """Rivela voto e casualità. Una scheda aperta non si deposita più."""
+        self._aperte.add((preparata.scheda.c1, preparata.scheda.c2))
+        return preparata.scheda, preparata.voto, preparata.r
 
-
-def cast_vote(
-    token: IssuedToken,
-    voter_private_key: RSAPrivateKey,
-    bs_encryption_public_key: RSAPublicKey,
-    election_id: str,
-    head_ref: bytes,
-    prefer_yes: bool,
-) -> Ballot:
-    """Passi 1-6 di §2.6: dalla preferenza al pacchetto M_vote pronto
-    per il Ballot Server. `token` è quanto restituito da
-    `IdentityProvider.issue_token` in Fase 1; `voter_private_key` deve
-    essere la chiave la cui pubblica è già in `token.voter_public_key`,
-    altrimenti il BS rifiuterà σ_token al passo 2 di §2.7."""
-    vote = encode_vote(prefer_yes)
-    ciphertext = encrypt_ballot(bs_encryption_public_key, election_id, head_ref, vote)
-    voter_signature = sign_ballot(voter_private_key, ciphertext, token.token_id, head_ref)
-    return Ballot(
-        token_id=token.token_id,
-        token_signature=token.signature,
-        voter_public_key=voter_private_key.public_key(),
-        ciphertext=ciphertext,
-        head_ref=head_ref,
-        voter_signature=voter_signature,
-    )
+    def deposita(self, preparata: Preparata) -> Scheda:
+        if (preparata.scheda.c1, preparata.scheda.c2) in self._aperte:
+            raise RuntimeError("scheda già aperta per il controllo: prepararne un'altra")
+        return preparata.scheda
