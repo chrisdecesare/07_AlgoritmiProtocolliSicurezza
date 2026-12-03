@@ -1,5 +1,13 @@
 # E-Voting — Prototipo (WP4)
 
+## Due versioni di questo progetto
+
+| Versione | Quando | Ramo | Etichetta | Cos'è |
+|---|---|---|---|---|
+| **v1** (questa) | settembre 2026 | [`main`](https://github.com/chrisdecesare/07_AlgoritmiProtocolliSicurezza/tree/main) | `v1-consegna-2026-09` | il project work consegnato all'esame |
+| **v2** | dicembre 2026 | [`riprogettazione`](https://github.com/chrisdecesare/07_AlgoritmiProtocolliSicurezza/tree/riprogettazione) | `v2-riprogettazione-2026-12` | protocollo rifatto dopo l'esame: non è ciò che è stato consegnato |
+
+
 Prototipo del sistema di voto elettronico progettato in WP1–WP3
 (`07_APS.pdf`). È un ambiente simulato stand-alone, come chiede la
 traccia — non un'infrastruttura reale, non un'app mobile. Tutti e sei
