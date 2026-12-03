@@ -1,5 +1,13 @@
 # Referendum elettronico: prototipo riveduto
 
+## Due versioni di questo progetto
+
+| Versione | Quando | Ramo | Etichetta | Cos'è |
+|---|---|---|---|---|
+| **v1** | settembre 2026 | [`main`](https://github.com/chrisdecesare/07_AlgoritmiProtocolliSicurezza/tree/main) | `v1-consegna-2026-09` | il project work consegnato all'esame |
+| **v2** (questa) | dicembre 2026 | [`riprogettazione`](https://github.com/chrisdecesare/07_AlgoritmiProtocolliSicurezza/tree/riprogettazione) | `v2-riprogettazione-2026-12` | protocollo rifatto dopo l'esame: non è ciò che è stato consegnato |
+
+
 Project work di *Algoritmi e Protocolli per la Sicurezza* (A.A. 2025-2026, Gruppo 7). Su questo ramo, `riprogettazione`, c'è il protocollo **rifatto nel dicembre 2026**; la versione consegnata è su `main`.
 
 - [docs/PROGETTO.md](docs/PROGETTO.md): modello, protocollo, analisi di sicurezza, prestazioni.
